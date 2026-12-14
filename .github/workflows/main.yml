@@ -1,0 +1,93 @@
+name: Build Universal APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK_MGR="$(command -v sdkmanager || true)"
+          if [ -z "$SDK_MGR" ] && [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDK_MGR="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -z "$SDK_MGR" ] && [ -n "$SDK_DIR" ] && [ -d "$SDK_DIR/cmdline-tools" ]; then
+            SDK_MGR=$(find "$SDK_DIR/cmdline-tools" -type f -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$SDK_MGR" ] && [ -x "$SDK_MGR" ]; then
+            yes 2>/dev/null | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.10.2'
+          validate-wrappers: false
+
+      - name: Build Universal Release APK
+        shell: bash
+        run: |
+          set -e
+          TARGET_DIR="."
+          if [ -f "HafezMobileRepair-Android.zip" ]; then
+            rm -rf _fresh_build
+            unzip -q -o HafezMobileRepair-Android.zip -d _fresh_build
+            if [ -f "_fresh_build/HafezMobileRepair/settings.gradle.kts" ]; then
+              TARGET_DIR="_fresh_build/HafezMobileRepair"
+            elif [ -f "_fresh_build/settings.gradle.kts" ]; then
+              TARGET_DIR="_fresh_build"
+            fi
+          elif [ -f "HafezMobileRepair/settings.gradle.kts" ] && [ -f "settings.gradle.kts" ]; then
+            ROOT_TS=$(git log -1 --format=%ct -- app 2>/dev/null || echo 0)
+            SUB_TS=$(git log -1 --format=%ct -- HafezMobileRepair/app 2>/dev/null || echo 0)
+            if [ "${SUB_TS:-0}" -gt "${ROOT_TS:-0}" ]; then
+              TARGET_DIR="HafezMobileRepair"
+            fi
+          elif [ ! -f "settings.gradle.kts" ] && [ -f "HafezMobileRepair/settings.gradle.kts" ]; then
+            TARGET_DIR="HafezMobileRepair"
+          fi
+
+          if [ ! -f "$TARGET_DIR/settings.gradle.kts" ]; then
+            echo "ERROR: Android project files (settings.gradle.kts or HafezMobileRepair-Android.zip) not found!"
+            exit 1
+          fi
+
+          echo "Building Android project from: $TARGET_DIR"
+          cd "$TARGET_DIR"
+          gradle clean assembleRelease -x lintVitalRelease --no-daemon --stacktrace --console=plain
+
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH=$(find app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Built APK not found!"
+            exit 1
+          fi
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/Taamirat-universal.apk"
+
+      - name: Upload Taamirat-universal.apk
+        uses: actions/upload-artifact@v6
+        with:
+          name: Taamirat-universal-apk
+          path: Taamirat-universal.apk
+          overwrite: true
